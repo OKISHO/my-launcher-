@@ -82,6 +82,169 @@ data class AppEntry(
     val icon: Bitmap?
 )
 
+@Composable
+fun LiquidGlassCard(
+    modifier: Modifier = Modifier,
+    cornerRadius: androidx.compose.ui.unit.Dp = 24.dp,
+    content: @Composable BoxScope.() -> Unit
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        Color.White.copy(alpha = 0.15f),
+                        Color.White.copy(alpha = 0.08f)
+                    )
+                )
+            )
+            .border(
+                width = 0.8.dp,
+                brush = Brush.verticalGradient(
+                    listOf(
+                        Color.White.copy(alpha = 0.38f),
+                        Color.White.copy(alpha = 0.12f)
+                    )
+                ),
+                shape = RoundedCornerShape(cornerRadius)
+            ),
+        content = content
+    )
+}
+
+@Composable
+fun AppIconItem(
+    app: AppEntry,
+    showLabel: Boolean,
+    onClick: (View) -> Unit
+) {
+    val view = LocalView.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.88f else 1f,
+        label = "app-icon-scale"
+    )
+
+    Column(
+        modifier = Modifier
+            .scale(scale)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null
+            ) {
+                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                onClick(view)
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        if (app.icon != null) {
+            Image(
+                bitmap = app.icon.asImageBitmap(),
+                contentDescription = app.label,
+                modifier = Modifier.size(48.dp)
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = app.label,
+                    tint = Color.White
+                )
+            }
+        }
+        if (showLabel) {
+            Text(
+                text = app.label,
+                color = Color.White,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+fun getBatteryPercent(context: Context): Int {
+    val intent = context.registerReceiver(
+        null,
+        IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+    )
+    val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+    val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+    return if (level >= 0 && scale > 0) {
+        (level * 100 / scale)
+    } else {
+        0
+    }
+}
+
+fun loadInstalledApps(context: Context): List<AppEntry> {
+    val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    val packageManager = context.packageManager
+    val activities = packageManager.queryIntentActivities(launcherIntent, 0)
+
+    return activities
+        .asSequence()
+        .mapNotNull { resolveInfo ->
+            val activityInfo = resolveInfo.activityInfo ?: return@mapNotNull null
+            val packageName = activityInfo.packageName
+            if (packageName == context.packageName) return@mapNotNull null
+            val label = resolveInfo.loadLabel(packageManager).toString()
+            AppEntry(
+                label = label,
+                packageName = packageName,
+                icon = drawableToBitmap(resolveInfo.loadIcon(packageManager))
+            )
+        }
+        .distinctBy { it.packageName }
+        .sortedBy { it.label.lowercase(Locale.getDefault()) }
+        .toList()
+}
+
+fun drawableToBitmap(drawable: Drawable): Bitmap {
+    val width = if (drawable.intrinsicWidth > 0) drawable.intrinsicWidth else 96
+    val height = if (drawable.intrinsicHeight > 0) drawable.intrinsicHeight else 96
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    drawable.setBounds(0, 0, canvas.width, canvas.height)
+    drawable.draw(canvas)
+    return bitmap
+}
+
+fun launchAppSmooth(context: Context, packageName: String, anchor: View) {
+    val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return
+    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val options = ActivityOptions.makeScaleUpAnimation(
+        anchor,
+        0,
+        0,
+        anchor.width,
+        anchor.height
+    )
+    context.startActivity(launchIntent, options.toBundle())
+}
+
+fun expandNotifications(context: Context) {
+    try {
+        val statusBar = context.getSystemService("statusbar")
+        val method = statusBar?.javaClass?.getMethod("expandNotificationsPanel")
+        method?.invoke(statusBar)
+    } catch (_: Exception) {
+        // Notification shade expansion is a system-only feature.
+    }
+}
+
 class MainActivity : ComponentActivity() {
 
     private lateinit var appWidgetManager: AppWidgetManager
@@ -488,4 +651,75 @@ fun LiquidLauncherScreen(
                         items(filteredApps, key = { it.packageName }) { app ->
                             AppIconItem(
                                 app = app,
+                                showLabel = true,
+                                onClick = { anchor -> launchAppSmooth(context, app.packageName, anchor) }
+                            )
+                        }
+                    }
+
+                    // Search
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp)
+                    ) {
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                color = Color.White,
+                                fontSize = 15.sp
+                            ),
+                            cursorBrush = SolidColor(Color.White),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.White.copy(alpha = 0.12f))
+                                .border(
+                                    0.8.dp,
+                                    Color.White.copy(alpha = 0.20f),
+                                    RoundedCornerShape(50)
+                                )
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            decorationBox = { innerTextField ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = "Search",
+                                        tint = Color.White.copy(alpha = 0.75f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        if (searchQuery.isEmpty()) {
+                                            Text(
+                                                text = "Search apps",
+                                                color = Color.White.copy(alpha = 0.55f),
+                                                fontSize = 15.sp
+                                            )
+                                        }
+                                        innerTextField()
+                                    }
+                                    if (searchQuery.isNotEmpty()) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Clear search",
+                                            tint = Color.White.copy(alpha = 0.75f),
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .clickable { searchQuery = "" }
+                                        )
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
                       
